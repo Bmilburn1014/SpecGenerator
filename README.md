@@ -7,8 +7,8 @@ Allow engineers to define logic for automated spec creation via a graphical inte
 
 ## Features
 - Excel template upload and column definition
-- Graphical flowchart-like logic builder (using Drawflow) for IF, AND, OR, XOR, etc.
-- Spec generation interface for end users
+- Graphical flowchart with **Data Input**, **User Input** (label, type, range or dropdown options), logic blocks (Data In / Data Out / Condition), and **Data Output**
+- Spec user form is generated from the User Input definitions; only values that pass logic checks appear in the final output dictionary
 - Full logging and tracking of processes
 
 ## Setup
