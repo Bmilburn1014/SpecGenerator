@@ -1,1 +1,278 @@
-PLACEHOLDER
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SpecGenerator</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/drawflow@0.0.59/dist/drawflow.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/drawflow@0.0.59/dist/drawflow.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
+    <style>
+        #drawflow { width: 100%; height: 600px; border: 1px solid #ccc; background: #f8f9fa; }
+        .node { background: white; border-radius: 8px; padding: 8px; font-size: 11px; }
+    </style>
+</head>
+<body class="bg-gray-100">
+    <div class="container mx-auto p-6">
+        <h1 class="text-3xl font-bold mb-6 text-blue-800">SpecGenerator</h1>
+        <div class="mb-6">
+            <button onclick="showTab('engineer')" class="px-4 py-2 bg-blue-600 text-white rounded mr-2">Engineer Interface</button>
+            <button onclick="showTab('user')" class="px-4 py-2 bg-green-600 text-white rounded mr-2">Spec User Interface</button>
+            <button onclick="showTab('logs')" class="px-4 py-2 bg-gray-600 text-white rounded">Logs & Tracking</button>
+        </div>
+        <div id="engineer-tab" class="tab">
+            <h2 class="text-2xl font-semibold mb-4">Engineer: Define Logic</h2>
+            <div class="bg-white p-4 rounded shadow mb-6">
+                <h3 class="text-xl mb-2">Upload Excel Template</h3>
+                <form id="upload-form" class="space-y-2">
+                    <input type="text" id="template-name" placeholder="Template Name" class="border p-2 w-full" required>
+                    <input type="file" id="template-file" accept=".xlsx,.xls" class="border p-2 w-full" required>
+                    <button type="submit" class="bg-blue-500 text-white px-4 py-2 rounded">Upload Template</button>
+                </form>
+                <div id="upload-result" class="mt-2"></div>
+            </div>
+            <div class="bg-white p-4 rounded shadow mb-6">
+                <h3 class="text-xl mb-2">Available Templates</h3>
+                <div id="template-list"></div>
+            </div>
+            <div class="bg-white p-4 rounded shadow" id="logic-builder" style="display:none;">
+                <h3 class="text-xl mb-2">Logic Flowchart Builder</h3>
+                <p class="mb-2 text-sm text-gray-600">Recommended structure: one <strong>Data Input</strong> → logic blocks (each with Data In / Data Out / Condition) → one <strong>Data Output</strong>.<br>Use <strong>User Input</strong> blocks to define the fields the spec user fills in (label, type, range or dropdown options).</p>
+                <div class="flex mb-4 space-x-2 flex-wrap">
+                    <button onclick="addNode('datainput')" class="bg-indigo-600 text-white px-3 py-1 rounded text-sm">+ Data Input</button>
+                    <button onclick="addNode('userinput')" class="bg-teal-600 text-white px-3 py-1 rounded text-sm">+ User Input</button>
+                    <button onclick="addNode('if')" class="bg-yellow-500 text-white px-3 py-1 rounded text-sm">+ IF</button>
+                    <button onclick="addNode('and')" class="bg-blue-500 text-white px-3 py-1 rounded text-sm">+ AND</button>
+                    <button onclick="addNode('or')" class="bg-purple-500 text-white px-3 py-1 rounded text-sm">+ OR</button>
+                    <button onclick="addNode('xor')" class="bg-red-500 text-white px-3 py-1 rounded text-sm">+ XOR</button>
+                    <button onclick="addNode('dataoutput')" class="bg-gray-800 text-white px-3 py-1 rounded text-sm">+ Data Output</button>
+                </div>
+                <div id="drawflow"></div>
+                <div class="mt-4">
+                    <input type="text" id="logic-name" placeholder="Logic Graph Name" class="border p-2 mr-2">
+                    <button onclick="saveLogic()" class="bg-blue-600 text-white px-4 py-2 rounded">Save Logic</button>
+                </div>
+            </div>
+        </div>
+        <div id="user-tab" class="tab" style="display:none;">
+            <h2 class="text-2xl font-semibold mb-4">Spec User: Generate Spec</h2>
+            <div class="bg-white p-4 rounded shadow">
+                <select id="user-template" class="border p-2 mb-2 w-full" onchange="loadLogicsForUser()">
+                    <option value="">Select Template</option>
+                </select>
+                <select id="user-logic" class="border p-2 mb-4 w-full">
+                    <option value="">Select Logic</option>
+                </select>
+                <div id="input-form" class="space-y-2 mb-4"></div>
+                <button onclick="generateSpec()" class="bg-green-600 text-white px-4 py-2 rounded">Generate Spec</button>
+                <div id="generate-result" class="mt-4"></div>
+            </div>
+        </div>
+        <div id="logs-tab" class="tab" style="display:none;">
+            <h2 class="text-2xl font-semibold mb-4">Process Logs & Tracking</h2>
+            <div class="bg-white p-4 rounded shadow">
+                <button onclick="loadLogs()" class="bg-gray-600 text-white px-4 py-2 rounded mb-4">Refresh Logs</button>
+                <div id="logs-content" class="overflow-x-auto"></div>
+            </div>
+        </div>
+    </div>
+    <script>
+        let editor;
+        let currentTemplateId = null;
+        let currentColumns = [];
+        function showTab(tab) {
+            document.querySelectorAll('.tab').forEach(t => t.style.display = 'none');
+            document.getElementById(tab + '-tab').style.display = 'block';
+            if (tab === 'user') loadTemplatesForUser();
+            if (tab === 'logs') loadLogs();
+        }
+        document.addEventListener('DOMContentLoaded', function() {
+            const id = document.getElementById("drawflow");
+            editor = new Drawflow(id);
+            editor.start();
+            loadTemplates();
+        });
+        function addNode(type) {
+            let html = `<div class="node text-xs"><strong>${type.toUpperCase()}</strong><br>`;
+            let inputs = 1, outputs = 1;
+            let data = {};
+            if (type === 'userinput') {
+                html += `<label>Key</label><br><input type="text" class="user-key border p-0.5 w-full" placeholder="field_key"><br><label>Label</label><br><input type="text" class="user-label border p-0.5 w-full" placeholder="Display Label"><br><label>Type</label><br><select class="user-type border p-0.5 w-full" onchange="toggleUserOptions(this)"><option value="text">Text</option><option value="number">Number</option><option value="select">Dropdown</option></select><div class="range-fields" style="display:none;"><label>Min</label><br><input type="number" class="user-min border p-0.5 w-full" placeholder="min"><br><label>Max</label><br><input type="number" class="user-max border p-0.5 w-full" placeholder="max"></div><div class="options-fields" style="display:none;"><label>Options (comma separated)</label><br><input type="text" class="user-options border p-0.5 w-full" placeholder="opt1,opt2,opt3"></div>`;
+                inputs = 0; outputs = 1;
+            } else if (type === 'datainput') {
+                html += `<small>Source dictionary of values</small><br><em>Data Out →</em>`;
+                inputs = 0; outputs = 1;
+            } else if (type === 'dataoutput') {
+                html += `<small>Final dictionary that passed logic</small><br><em>← Data In</em>`;
+                inputs = 1; outputs = 0;
+            } else {
+                html += `<small>Data In → Data Out</small><br><em>Condition (T/F) ←</em>`;
+                inputs = 2; outputs = 1;
+            }
+            html += `</div>`;
+            editor.addNode(type, inputs, outputs, 120, 80, type, data, html);
+        }
+        function toggleUserOptions(sel) {
+            const node = sel.closest('.node');
+            if (!node) return;
+            const range = node.querySelector('.range-fields');
+            const opts = node.querySelector('.options-fields');
+            if (sel.value === 'number') {
+                if (range) range.style.display = 'block';
+                if (opts) opts.style.display = 'none';
+            } else if (sel.value === 'select') {
+                if (range) range.style.display = 'none';
+                if (opts) opts.style.display = 'block';
+            } else {
+                if (range) range.style.display = 'none';
+                if (opts) opts.style.display = 'none';
+            }
+        }
+        async function loadTemplates() {
+            try {
+                const res = await axios.get('/api/templates');
+                const list = document.getElementById('template-list');
+                list.innerHTML = res.data.map(t => `<div class="p-2 border-b flex justify-between"><span>${t.name} (${t.columns.length} cols)</span><button onclick="selectTemplate(${t.id}, '${t.name}', ${JSON.stringify(t.columns).replace(/"/g, '&quot;')})" class="text-blue-600">Select for Logic</button></div>`).join('');
+            } catch (e) { console.error(e); }
+        }
+        function selectTemplate(id, name, columns) {
+            currentTemplateId = id;
+            currentColumns = columns;
+            document.getElementById('logic-builder').style.display = 'block';
+            alert(`Selected template: ${name}. Build logic with Data Input, User Inputs, logic blocks, and Data Output.`);
+        }
+        document.getElementById('upload-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const formData = new FormData();
+            formData.append('name', document.getElementById('template-name').value);
+            formData.append('file', document.getElementById('template-file').files[0]);
+            try {
+                const res = await axios.post('/api/templates/upload', formData);
+                document.getElementById('upload-result').innerHTML = `<p class="text-green-600">Uploaded! ID: ${res.data.id}</p>`;
+                loadTemplates();
+            } catch (err) {
+                document.getElementById('upload-result').innerHTML = `<p class="text-red-600">Error: ${err.response?.data?.detail || err.message}</p>`;
+            }
+        });
+        async function saveLogic() {
+            if (!currentTemplateId) return alert('Select a template first');
+            const name = document.getElementById('logic-name').value;
+            if (!name) return alert('Enter logic name');
+            const exported = editor.export();
+            const nodes = exported.drawflow.Home.data;
+            for (const id in nodes) {
+                const node = nodes[id];
+                if (node.name === 'userinput') {
+                    const el = document.querySelector(`#node-${id}`);
+                    if (el) {
+                        const type = el.querySelector('.user-type')?.value || 'text';
+                        node.data = {
+                            key: el.querySelector('.user-key')?.value || `field_${id}`,
+                            label: el.querySelector('.user-label')?.value || `Field ${id}`,
+                            type: type,
+                            min: el.querySelector('.user-min')?.value || null,
+                            max: el.querySelector('.user-max')?.value || null,
+                            options: (el.querySelector('.user-options')?.value || '').split(',').map(s => s.trim()).filter(Boolean)
+                        };
+                    }
+                }
+            }
+            const graphData = editor.export();
+            const formData = new FormData();
+            formData.append('template_id', currentTemplateId);
+            formData.append('name', name);
+            formData.append('graph_data', JSON.stringify(graphData));
+            try {
+                const res = await axios.post('/api/logic/save', formData);
+                alert(`Logic saved! ID: ${res.data.id}`);
+            } catch (e) { alert('Error saving logic'); }
+        }
+        async function loadTemplatesForUser() {
+            const res = await axios.get('/api/templates');
+            const sel = document.getElementById('user-template');
+            sel.innerHTML = '<option value="">Select Template</option>' + res.data.map(t => `<option value="${t.id}">${t.name}</option>`).join('');
+        }
+        async function loadLogicsForUser() {
+            const tid = document.getElementById('user-template').value;
+            if (!tid) return;
+            const res = await axios.get(`/api/logic/${tid}`);
+            const sel = document.getElementById('user-logic');
+            sel.innerHTML = '<option value="">Select Logic</option>' + res.data.map(l => `<option value="${l.id}">${l.name}</option>`).join('');
+            sel.onchange = loadUserInputForm;
+        }
+        async function loadUserInputForm() {
+            const logicId = document.getElementById('user-logic').value;
+            const form = document.getElementById('input-form');
+            if (!logicId) { form.innerHTML = ''; return; }
+            try {
+                const res = await axios.get(`/api/logic/detail/${logicId}`);
+                const graph = res.data.graph_data;
+                const userInputs = extractUserInputs(graph);
+                if (userInputs.length === 0) {
+                    form.innerHTML = '<p class="text-sm text-gray-500">No User Input blocks defined.</p>';
+                    return;
+                }
+                form.innerHTML = userInputs.map(ui => {
+                    let inputHtml = '';
+                    if (ui.type === 'select' && ui.options && ui.options.length) {
+                        inputHtml = `<select data-col="${ui.key}" class="border p-1 w-full input-val"><option value="">Select...</option>${ui.options.map(o => `<option value="${o}">${o}</option>`).join('')}</select>`;
+                    } else if (ui.type === 'number') {
+                        const minAttr = ui.min != null ? `min="${ui.min}"` : '';
+                        const maxAttr = ui.max != null ? `max="${ui.max}"` : '';
+                        inputHtml = `<input type="number" data-col="${ui.key}" class="border p-1 w-full input-val" ${minAttr} ${maxAttr} placeholder="${ui.label || ui.key}">`;
+                    } else {
+                        inputHtml = `<input type="text" data-col="${ui.key}" class="border p-1 w-full input-val" placeholder="${ui.label || ui.key}">`;
+                    }
+                    const hint = [];
+                    if (ui.type === 'number' && (ui.min != null || ui.max != null)) hint.push(`Range: ${ui.min ?? '-∞'} to ${ui.max ?? '∞'}`);
+                    if (ui.type === 'select' && ui.options) hint.push(`Options: ${ui.options.join(', ')}`);
+                    return `<div><label class="block text-sm font-medium">${ui.label || ui.key}</label>${inputHtml}${hint.length ? `<small class="text-gray-500">${hint.join(' | ')}</small>` : ''}</div>`;
+                }).join('');
+            } catch (e) {
+                form.innerHTML = '<p class="text-red-600">Could not load input fields.</p>';
+            }
+        }
+        function extractUserInputs(graph) {
+            const inputs = [];
+            if (!graph || !graph.drawflow || !graph.drawflow.Home || !graph.drawflow.Home.data) return inputs;
+            const nodes = graph.drawflow.Home.data;
+            for (const id in nodes) {
+                const node = nodes[id];
+                if (node.name === 'userinput' || node.class === 'userinput') {
+                    inputs.push({
+                        key: node.data?.key || `input_${id}`,
+                        label: node.data?.label || `Input ${id}`,
+                        type: node.data?.type || 'text',
+                        min: node.data?.min,
+                        max: node.data?.max,
+                        options: node.data?.options || []
+                    });
+                }
+            }
+            return inputs;
+        }
+        async function generateSpec() {
+            const logicId = document.getElementById('user-logic').value;
+            if (!logicId) return alert('Select logic');
+            const inputs = {};
+            document.querySelectorAll('.input-val').forEach(inp => { inputs[inp.dataset.col] = inp.value; });
+            const formData = new FormData();
+            formData.append('logic_id', logicId);
+            formData.append('inputs', JSON.stringify(inputs));
+            try {
+                const res = await axios.post('/api/generate', formData);
+                document.getElementById('generate-result').innerHTML = `<p class="text-green-600">Spec generated!</p><a href="${res.data.spec_url}" class="text-blue-600 underline" download>Download Spec Excel</a><div class="mt-2 text-sm"><strong>Passed values (final output):</strong><pre class="bg-green-50 p-2">${JSON.stringify(res.data.outputs.passed_values || res.data.outputs.final_output || {}, null, 2)}</pre><strong>Notes / rejections:</strong><pre class="bg-yellow-50 p-2 text-xs">${JSON.stringify(res.data.outputs.notes || res.data.outputs.rejected_values || {}, null, 2)}</pre></div>`;
+            } catch (e) {
+                document.getElementById('generate-result').innerHTML = `<p class="text-red-600">Error generating spec</p>`;
+            }
+        }
+        async function loadLogs() {
+            const res = await axios.get('/api/logs');
+            const content = document.getElementById('logs-content');
+            content.innerHTML = `<table class="min-w-full text-sm"><thead><tr class="bg-gray-200"><th class="p-2">Time</th><th>Type</th><th>Status</th><th>Message</th></tr></thead><tbody>${res.data.map(l => `<tr class="border-b"><td class="p-2">${new Date(l.created_at).toLocaleString()}</td><td>${l.user_type}</td><td>${l.status}</td><td>${l.message}</td></tr>`).join('')}</tbody></table>`;
+        }
+        showTab('engineer');
+    </script>
+</body>
+</html>
