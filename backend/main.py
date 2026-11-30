@@ -34,7 +34,7 @@ class Template(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, unique=True, index=True)
     filename = Column(String)
-    columns = Column(JSON)  # list of column names
+    columns = Column(JSON)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 class LogicGraph(Base):
@@ -42,7 +42,7 @@ class LogicGraph(Base):
     id = Column(Integer, primary_key=True, index=True)
     template_id = Column(Integer, index=True)
     name = Column(String)
-    graph_data = Column(JSON)  # Drawflow export data
+    graph_data = Column(JSON)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow)
 
@@ -51,7 +51,7 @@ class GenerationLog(Base):
     id = Column(Integer, primary_key=True, index=True)
     template_id = Column(Integer)
     logic_id = Column(Integer)
-    user_type = Column(String)  # engineer or spec_user
+    user_type = Column(String)
     inputs = Column(JSON)
     outputs = Column(JSON)
     status = Column(String)
@@ -77,43 +77,26 @@ async def root(request: Request):
     return templates.TemplateResponse(request, "index.html")
 
 @app.post("/api/templates/upload")
-async def upload_template(
-    name: str = Form(...),
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db)
-):
+async def upload_template(name: str = Form(...), file: UploadFile = File(...), db: Session = Depends(get_db)):
     if not file.filename.endswith(('.xlsx', '.xls')):
         raise HTTPException(400, "Only Excel files allowed")
-    
     filename = f"{uuid.uuid4()}_{file.filename}"
     filepath = os.path.join(TEMPLATES_DIR, filename)
-    
     with open(filepath, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
-    
-    # Parse columns
     try:
         df = pd.read_excel(filepath, nrows=0)
         columns = df.columns.tolist()
     except Exception as e:
         os.remove(filepath)
         raise HTTPException(400, f"Failed to parse Excel: {str(e)}")
-    
     template = Template(name=name, filename=filename, columns=columns)
     db.add(template)
     db.commit()
     db.refresh(template)
-    
-    # Log
-    log = GenerationLog(
-        template_id=template.id,
-        user_type="engineer",
-        status="template_uploaded",
-        message=f"Uploaded template '{name}' with columns: {columns}"
-    )
+    log = GenerationLog(template_id=template.id, user_type="engineer", status="template_uploaded", message=f"Uploaded template '{name}' with columns: {columns}")
     db.add(log)
     db.commit()
-    
     return {"id": template.id, "name": name, "columns": columns}
 
 @app.get("/api/templates")
@@ -129,36 +112,18 @@ async def get_template(template_id: int, db: Session = Depends(get_db)):
     return {"id": t.id, "name": t.name, "columns": t.columns, "filename": t.filename}
 
 @app.post("/api/logic/save")
-async def save_logic(
-    template_id: int = Form(...),
-    name: str = Form(...),
-    graph_data: str = Form(...),  # JSON string
-    db: Session = Depends(get_db)
-):
+async def save_logic(template_id: int = Form(...), name: str = Form(...), graph_data: str = Form(...), db: Session = Depends(get_db)):
     try:
         graph = json.loads(graph_data)
     except:
         raise HTTPException(400, "Invalid graph data")
-    
-    logic = LogicGraph(
-        template_id=template_id,
-        name=name,
-        graph_data=graph
-    )
+    logic = LogicGraph(template_id=template_id, name=name, graph_data=graph)
     db.add(logic)
     db.commit()
     db.refresh(logic)
-    
-    log = GenerationLog(
-        template_id=template_id,
-        logic_id=logic.id,
-        user_type="engineer",
-        status="logic_saved",
-        message=f"Saved logic graph '{name}'"
-    )
+    log = GenerationLog(template_id=template_id, logic_id=logic.id, user_type="engineer", status="logic_saved", message=f"Saved logic graph '{name}'")
     db.add(log)
     db.commit()
-    
     return {"id": logic.id, "name": name}
 
 @app.get("/api/logic/{template_id}")
@@ -174,72 +139,56 @@ async def get_logic_detail(logic_id: int, db: Session = Depends(get_db)):
     return {"id": l.id, "name": l.name, "graph_data": l.graph_data, "template_id": l.template_id}
 
 @app.post("/api/generate")
-async def generate_spec(
-    logic_id: int = Form(...),
-    inputs: str = Form(...),  # JSON string of input values
-    db: Session = Depends(get_db)
-):
+async def generate_spec(logic_id: int = Form(...), inputs: str = Form(...), db: Session = Depends(get_db)):
     logic = db.query(LogicGraph).filter(LogicGraph.id == logic_id).first()
     if not logic:
         raise HTTPException(404, "Logic not found")
-    
     template = db.query(Template).filter(Template.id == logic.template_id).first()
     if not template:
         raise HTTPException(404, "Template not found")
-    
     try:
         input_data = json.loads(inputs)
     except:
         raise HTTPException(400, "Invalid inputs")
-    
-    # Evaluate logic (simplified for MVP - implement full engine)
     outputs = evaluate_logic(logic.graph_data, input_data, template.columns)
-    
-    # Generate Excel spec
     spec_filename = f"spec_{uuid.uuid4()}.xlsx"
     spec_path = os.path.join(DATA_DIR, spec_filename)
-    
-    # Load original template and fill
-    template_path = os.path.join(TEMPLATES_DIR, template.filename)
-    df = pd.read_excel(template_path)
-    # For simplicity, create a new row or fill based on outputs
-    # In real, map outputs to specific cells/columns
     result_df = pd.DataFrame([ {**input_data, **outputs} ])
     result_df.to_excel(spec_path, index=False)
-    
-    # Log
-    log = GenerationLog(
-        template_id=template.id,
-        logic_id=logic_id,
-        user_type="spec_user",
-        inputs=input_data,
-        outputs=outputs,
-        status="generated",
-        message="Spec generated successfully"
-    )
+    log = GenerationLog(template_id=template.id, logic_id=logic_id, user_type="spec_user", inputs=input_data, outputs=outputs, status="generated", message="Spec generated successfully")
     db.add(log)
     db.commit()
-    
     return {"spec_url": f"/api/download/{spec_filename}", "outputs": outputs, "log_id": log.id}
 
 def evaluate_logic(graph_data: Dict, inputs: Dict, columns: List[str]) -> Dict:
-    """
-    Simplified logic evaluator.
-    In a full implementation, parse Drawflow nodes and edges to compute outputs.
-    For MVP: look for simple rules or return sample.
-    """
-    # Placeholder: return some computed values based on inputs
     outputs = {}
+    user_fields = {}
+    try:
+        nodes = graph_data.get("drawflow", {}).get("Home", {}).get("data", {})
+        for node_id, node in nodes.items():
+            if node.get("name") == "userinput" or node.get("class") == "userinput":
+                data = node.get("data", {})
+                key = data.get("key") or f"field_{node_id}"
+                user_fields[key] = {"label": data.get("label", key), "type": data.get("type", "text"), "value": inputs.get(key, "")}
+    except Exception:
+        pass
+    outputs["user_inputs"] = {k: v["value"] for k, v in user_fields.items()}
+    for key, info in user_fields.items():
+        val = info["value"]
+        outputs[f"{key}_processed"] = val
+        if info["type"] == "number" and str(val).replace(".", "").isdigit():
+            try:
+                num = float(val)
+                outputs[f"{key}_doubled"] = num * 2
+                outputs[f"{key}_status"] = "high" if num > 10 else "low"
+            except:
+                outputs[f"{key}_status"] = "invalid_number"
     for col in columns:
-        if col not in inputs:
-            outputs[col] = f"computed_{col}"
-        else:
+        if col in inputs and col not in outputs:
             outputs[col] = inputs[col]
-    
-    # Example simple logic: if there's a specific node type
-    # TODO: Full graph evaluation based on nodes: IF, AND, OR, XOR
     outputs["status"] = "generated_by_logic"
     outputs["timestamp"] = datetime.utcnow().isoformat()
+    outputs["input_count"] = len(user_fields)
     return outputs
 
 @app.get("/api/download/{filename}")
@@ -252,17 +201,7 @@ async def download_spec(filename: str):
 @app.get("/api/logs")
 async def get_logs(db: Session = Depends(get_db), limit: int = 50):
     logs = db.query(GenerationLog).order_by(GenerationLog.created_at.desc()).limit(limit).all()
-    return [{
-        "id": l.id,
-        "template_id": l.template_id,
-        "logic_id": l.logic_id,
-        "user_type": l.user_type,
-        "status": l.status,
-        "message": l.message,
-        "created_at": l.created_at,
-        "inputs": l.inputs,
-        "outputs": l.outputs
-    } for l in logs]
+    return [{"id": l.id, "template_id": l.template_id, "logic_id": l.logic_id, "user_type": l.user_type, "status": l.status, "message": l.message, "created_at": l.created_at, "inputs": l.inputs, "outputs": l.outputs} for l in logs]
 
 if __name__ == "__main__":
     import uvicorn
