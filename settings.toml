@@ -1,0 +1,8 @@
+# SpecGenerator Settings
+[app]
+debug = true
+host = "0.0.0.0"
+port = 8000
+
+[database]
+url = "sqlite:///data/specgenerator.db"
