@@ -153,7 +153,7 @@ async def generate_spec(logic_id: int = Form(...), inputs: str = Form(...), db: 
     outputs = evaluate_logic(logic.graph_data, input_data, template.columns)
     spec_filename = f"spec_{uuid.uuid4()}.xlsx"
     spec_path = os.path.join(DATA_DIR, spec_filename)
-    result_df = pd.DataFrame([ {**input_data, **outputs} ])
+    result_df = pd.DataFrame([{**input_data, **outputs.get("final_output", {})}])
     result_df.to_excel(spec_path, index=False)
     log = GenerationLog(template_id=template.id, logic_id=logic_id, user_type="spec_user", inputs=input_data, outputs=outputs, status="generated", message="Spec generated successfully")
     db.add(log)
@@ -161,35 +161,65 @@ async def generate_spec(logic_id: int = Form(...), inputs: str = Form(...), db: 
     return {"spec_url": f"/api/download/{spec_filename}", "outputs": outputs, "log_id": log.id}
 
 def evaluate_logic(graph_data: Dict, inputs: Dict, columns: List[str]) -> Dict:
-    outputs = {}
-    user_fields = {}
+    result = {
+        "status": "generated_by_logic",
+        "timestamp": datetime.utcnow().isoformat(),
+        "passed_values": {},
+        "rejected_values": {},
+        "user_inputs": inputs,
+        "notes": []
+    }
     try:
         nodes = graph_data.get("drawflow", {}).get("Home", {}).get("data", {})
-        for node_id, node in nodes.items():
-            if node.get("name") == "userinput" or node.get("class") == "userinput":
-                data = node.get("data", {})
-                key = data.get("key") or f"field_{node_id}"
-                user_fields[key] = {"label": data.get("label", key), "type": data.get("type", "text"), "value": inputs.get(key, "")}
     except Exception:
-        pass
-    outputs["user_inputs"] = {k: v["value"] for k, v in user_fields.items()}
-    for key, info in user_fields.items():
+        nodes = {}
+        result["notes"].append("Could not parse graph")
+    user_defs = {}
+    for node_id, node in nodes.items():
+        if node.get("name") in ("userinput", "user_input"):
+            data = node.get("data", {})
+            key = data.get("key") or f"field_{node_id}"
+            user_defs[key] = {
+                "label": data.get("label", key),
+                "type": data.get("type", "text"),
+                "min": data.get("min"),
+                "max": data.get("max"),
+                "options": data.get("options", []),
+                "value": inputs.get(key)
+            }
+    for key, info in user_defs.items():
         val = info["value"]
-        outputs[f"{key}_processed"] = val
-        if info["type"] == "number" and str(val).replace(".", "").isdigit():
+        if val is None or val == "":
+            result["notes"].append(f"Missing value for {info['label']}")
+            continue
+        if info["type"] == "number":
             try:
                 num = float(val)
-                outputs[f"{key}_doubled"] = num * 2
-                outputs[f"{key}_status"] = "high" if num > 10 else "low"
-            except:
-                outputs[f"{key}_status"] = "invalid_number"
+                if info["min"] is not None and num < float(info["min"]):
+                    result["notes"].append(f"{info['label']} below min ({info['min']})")
+                if info["max"] is not None and num > float(info["max"]):
+                    result["notes"].append(f"{info['label']} above max ({info['max']})")
+            except ValueError:
+                result["notes"].append(f"{info['label']} is not a valid number")
+        elif info["type"] == "select" and info["options"]:
+            if str(val) not in [str(o) for o in info["options"]]:
+                result["notes"].append(f"{info['label']} value '{val}' not in allowed options")
+    data_dict = dict(inputs)
     for col in columns:
-        if col in inputs and col not in outputs:
-            outputs[col] = inputs[col]
-    outputs["status"] = "generated_by_logic"
-    outputs["timestamp"] = datetime.utcnow().isoformat()
-    outputs["input_count"] = len(user_fields)
-    return outputs
+        if col not in data_dict:
+            data_dict[col] = None
+    passed = {}
+    rejected = {}
+    for k, v in data_dict.items():
+        if v not in (None, "", "null") and not any(k in note for note in result["notes"]):
+            passed[k] = v
+        else:
+            rejected[k] = v
+    result["passed_values"] = passed
+    result["rejected_values"] = rejected
+    result["final_output"] = passed
+    result["user_definitions"] = {k: {kk: vv for kk, vv in v.items() if kk != "value"} for k, v in user_defs.items()}
+    return result
 
 @app.get("/api/download/{filename}")
 async def download_spec(filename: str):
